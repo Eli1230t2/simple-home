@@ -8,6 +8,7 @@ import android.appwidget.AppWidgetHost;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProviderInfo;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.LauncherApps;
@@ -22,8 +23,10 @@ import android.os.UserHandle;
 import android.text.TextUtils;
 import android.util.SizeF;
 import android.util.TypedValue;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -60,10 +63,19 @@ public class HomeActivity extends Activity {
     private boolean overFolder;
     private Set<String> selected; // null unless several apps are being chosen
 
+    private static final String DRAG_TYPE = "application/x-simple-home-app";
+    private final List<View> tiles = new ArrayList<>();
+    private String dragged;       // what is being dragged, or null
+    private boolean dragMoved;
+    private float dragX, dragY, dragStartX, dragStartY;
+    private View dropMark;
+    private boolean pullArmed;
+    private float pullX, pullY;
+
     private final LauncherApps.Callback appChanges = new LauncherApps.Callback() {
         @Override public void onShortcutsChanged(String p, List<ShortcutInfo> s, UserHandle u) { build(); }
         @Override public void onPackageRemoved(String p, UserHandle u) { build(); }
-        @Override public void onPackageAdded(String p, UserHandle u) { build(); }
+        @Override public void onPackageAdded(String p, UserHandle u) { addNewApp(p); build(); }
         @Override public void onPackageChanged(String p, UserHandle u) { build(); }
         @Override public void onPackagesAvailable(String[] p, UserHandle u, boolean r) { build(); }
         @Override public void onPackagesUnavailable(String[] p, UserHandle u, boolean r) { build(); }
@@ -92,6 +104,7 @@ public class HomeActivity extends Activity {
         getWindow().setDecorFitsSystemWindows(false);
         root = new FrameLayout(this);
         root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        root.setOnDragListener((v, e) -> onDrag(e));
         setContentView(root);
         UpdateJob.schedule(this);
     }
@@ -270,6 +283,7 @@ public class HomeActivity extends Activity {
     }
 
     private void addApps() {
+        tiles.clear();
         int cols = size("cols", 4);
         LinearLayout row = null;
         int n = 0;
@@ -298,7 +312,8 @@ public class HomeActivity extends Activity {
         tile.setPadding(dp(2), dp(12), dp(2), dp(10));
 
         float cell = getResources().getDisplayMetrics().widthPixels / (float) cols - dp(24);
-        int size = Math.min(dp(size("icon", cols == 3 ? 74 : 60)), (int) cell);
+        int wanted = inside != null ? size("folderIcon", 74) : size("icon", cols == 3 ? 74 : 60);
+        int size = Math.min(dp(wanted), (int) cell);
         FrameLayout frame = new FrameLayout(this);
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(Entries.icon(this, entry));
@@ -344,7 +359,16 @@ public class HomeActivity extends Activity {
         });
         // While locked there is nothing to hold for, so a slow press still opens the app.
         if (!on("lock", false) && !selecting)
-            tile.setOnLongClickListener(v -> { options(entry, inside); return true; });
+            tile.setOnLongClickListener(v -> {
+                // Holding and letting go opens the menu. Holding and moving drags it.
+                if (inside != null || !startDrag(v, entry)) options(entry, inside);
+                return true;
+            });
+        if (inside == null) {
+            tile.setTag(entry);
+            tiles.add(tile);
+            if (entry.equals(dragged)) tile.setAlpha(0.3f);
+        }
         return tile;
     }
 
@@ -388,14 +412,15 @@ public class HomeActivity extends Activity {
         back.setColor(0xFF303136);
         back.setCornerRadius(dp(30));
         panel.setBackground(back);
+        int across = Math.max(2, Math.min(4, size("folderCols", 3)));
         LinearLayout row = null;
         int n = 0;
         for (String entry : f.apps) {
-            View tile = tile(entry, 3, f);
+            View tile = tile(entry, across, f);
             if (tile == null) continue;
-            if (n++ % 3 == 0) {
+            if (n++ % across == 0) {
                 row = new LinearLayout(this);
-                row.setWeightSum(3);
+                row.setWeightSum(across);
                 panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
             }
             row.addView(tile, new LinearLayout.LayoutParams(0, -2, 1));
@@ -445,6 +470,191 @@ public class HomeActivity extends Activity {
         }
         m.add("App info", () -> Menus.appInfo(this, Entries.pkg(entry)));
         m.show();
+    }
+
+    private boolean startDrag(View tile, String entry) {
+        ClipData nothing = new ClipData("app", new String[]{DRAG_TYPE}, new ClipData.Item(""));
+        dragMoved = false;
+        dragStartX = -1;
+        dragged = entry;
+        if (tile.startDragAndDrop(nothing, new View.DragShadowBuilder(tile), entry, 0)) {
+            tile.setAlpha(0.3f);
+            return true;
+        }
+        dragged = null;
+        return false;
+    }
+
+    private boolean onDrag(DragEvent e) {
+        if (dragged == null || e.getLocalState() != dragged) return false;
+        switch (e.getAction()) {
+            case DragEvent.ACTION_DRAG_STARTED:
+                root.post(edgeScroll);
+                return true;
+            case DragEvent.ACTION_DRAG_LOCATION:
+                dragX = e.getX();
+                dragY = e.getY();
+                if (dragStartX < 0) { dragStartX = dragX; dragStartY = dragY; }
+                if (Math.hypot(dragX - dragStartX, dragY - dragStartY) > dp(24)) dragMoved = true;
+                if (dragMoved) showDropMark();
+                return true;
+            case DragEvent.ACTION_DROP:
+                String entry = dragged;
+                boolean moved = dragMoved;
+                dragX = e.getX();
+                dragY = e.getY();
+                endDrag();
+                if (moved) drop(entry); else options(entry, null);
+                return true;
+            case DragEvent.ACTION_DRAG_ENDED:
+                if (dragged != null) { endDrag(); build(); }
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void endDrag() {
+        dragged = null;
+        root.removeCallbacks(edgeScroll);
+        if (dropMark != null) root.removeView(dropMark);
+        dropMark = null;
+        for (View t : tiles) t.setAlpha(1);
+    }
+
+    /** Scrolls the page while something is held near the top or bottom edge. */
+    private final Runnable edgeScroll = new Runnable() {
+        @Override public void run() {
+            if (dragged == null) return;
+            int h = root.getHeight();
+            if (dragMoved && dragY < h * 0.14f) scroll.scrollBy(0, -dp(9));
+            else if (dragMoved && dragY > h * 0.86f) scroll.scrollBy(0, dp(9));
+            if (dragMoved) showDropMark();
+            root.postDelayed(this, 16);
+        }
+    };
+
+    private View tileAtFinger() {
+        int[] at = new int[2], origin = new int[2];
+        root.getLocationInWindow(origin);
+        for (View t : tiles) {
+            t.getLocationInWindow(at);
+            float x = dragX + origin[0] - at[0], y = dragY + origin[1] - at[1];
+            if (x >= 0 && y >= 0 && x < t.getWidth() && y < t.getHeight()) return t;
+        }
+        return null;
+    }
+
+    /** Where on a tile the finger is: -1 before it, 0 on it (makes a folder), 1 after it. */
+    private int side(View tile, String moving) {
+        int[] at = new int[2], origin = new int[2];
+        tile.getLocationInWindow(at);
+        root.getLocationInWindow(origin);
+        float x = (dragX + origin[0] - at[0]) / tile.getWidth();
+        if (Folders.is(moving)) return x < 0.5f ? -1 : 1;
+        return x < 0.28f ? -1 : x > 0.72f ? 1 : 0;
+    }
+
+    /** A line where the app would go, or a box around the app it would share a folder with. */
+    private void showDropMark() {
+        View t = tileAtFinger();
+        if (dropMark != null) root.removeView(dropMark);
+        dropMark = null;
+        if (t == null || dragged.equals(t.getTag())) return;
+        int side = side(t, dragged);
+        int[] at = new int[2], origin = new int[2];
+        t.getLocationInWindow(at);
+        root.getLocationInWindow(origin);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(side == 0 ? 22 : 3));
+        if (side == 0) { shape.setColor(0x40FFFFFF); shape.setStroke(dp(3), Color.WHITE); }
+        else shape.setColor(Color.WHITE);
+        dropMark = new View(this);
+        dropMark.setBackground(shape);
+        int width = side == 0 ? t.getWidth() : dp(6);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(width, t.getHeight());
+        p.leftMargin = at[0] - origin[0] + (side == 1 ? t.getWidth() - width / 2 : side == -1 ? -width / 2 : 0);
+        p.leftMargin = Math.max(0, Math.min(root.getWidth() - width, p.leftMargin));
+        p.topMargin = at[1] - origin[1];
+        root.addView(dropMark, p);
+    }
+
+    private void drop(String entry) {
+        View t = tileAtFinger();
+        String target = t == null ? null : (String) t.getTag();
+        if (target == null || target.equals(entry)) { build(); return; }
+        int side = side(t, entry);
+        if (side == 0) {
+            if (Folders.is(target)) {
+                Folders.Folder f = Folders.get(this, Folders.id(target));
+                if (f != null) Folders.add(this, f, List.of(entry));
+                build();
+            } else {
+                build();
+                Menus.askName(this, "Name of the folder", "", name -> {
+                    Folders.create(this, name, List.of(target, entry), true);
+                    build();
+                });
+            }
+            return;
+        }
+        List<String> now = Store.apps(this);
+        now.remove(entry);
+        int at = now.indexOf(target);
+        now.add(at < 0 ? now.size() : side < 0 ? at : at + 1, entry);
+        Store.saveApps(this, now);
+        build();
+    }
+
+    // ---- notifications, and new apps ----
+
+    /** Pulling down from the top of the page opens the notifications, like on other home screens. */
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                pullArmed = on("swipeDown", true) && scroll.getScrollY() == 0 && selected == null && dragged == null;
+                pullX = e.getX();
+                pullY = e.getY();
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                pullArmed = false;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                float down = e.getY() - pullY, across = Math.abs(e.getX() - pullX);
+                if (scroll.getScrollY() > 0 || dragged != null || down < -dp(8)) pullArmed = false;
+                if (pullArmed && down > dp(72) && down > across * 2) {
+                    pullArmed = false;
+                    MotionEvent cancel = MotionEvent.obtain(e);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                    openNotifications();
+                    return true;
+                }
+                break;
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    @SuppressWarnings({"WrongConstant", "PrivateApi"})
+    private void openNotifications() {
+        try {
+            Object bar = getSystemService("statusbar");
+            Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(bar);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Some phones do not allow it. Swiping from the very top of the screen still works.
+        }
+    }
+
+    private void addNewApp(String pkg) {
+        if (!on("addNew", false)) return;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (launch == null || launch.getComponent() == null) return;
+        String entry = launch.getComponent().flattenToString();
+        if (Store.everything(this).contains(entry)) return;
+        List<String> now = Store.apps(this);
+        now.add(entry);
+        Store.saveApps(this, now);
     }
 
     private void removeFromHome(Collection<String> entries) {

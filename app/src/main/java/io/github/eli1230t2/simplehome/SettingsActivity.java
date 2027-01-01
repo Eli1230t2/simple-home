@@ -31,7 +31,7 @@ import java.util.List;
 
 /** Settings for the home screen. Plain rows, one thing per row. */
 public class SettingsActivity extends Activity {
-    private static final int BE_HOME = 4;
+    private static final int BE_HOME = 4, SAVE_FILE = 5, OPEN_FILE = 6;
 
     private LinearLayout page;
 
@@ -75,6 +75,9 @@ public class SettingsActivity extends Activity {
         int folders = Folders.all(this).size();
         row("Folders", folders == 0 ? "None yet. Put games or shopping apps together" : folders == 1 ? "1 folder" : folders + " folders",
                 () -> PickActivity.open(this, PickActivity.FOLDERS));
+        choice("Apps in each folder row", "folderCols", 3, new int[]{2, 3, 4}, "2", "3", "4");
+        choice("Icon size in folders", "folderIcon", 74, new int[]{60, 74, 90}, "Medium", "Large", "Extra large");
+        toggle("Put new apps on the home screen", "addNew", false, null);
         toggle("Lock the home screen, so holding an app does nothing", "lock", false, null);
         toggle("Show the All apps link", "allApps", true, null);
         toggle("List apps in All apps even if they are in a folder", "listGrouped", true, null);
@@ -131,6 +134,7 @@ public class SettingsActivity extends Activity {
         toggle("Dark text, for light wallpapers", "darkText", false, null);
         toggle("Shadow behind text", "shadow", true, null);
         toggle("Turn sideways with the phone", "rotate", false, null);
+        toggle("Swipe down at the top for notifications", "swipeDown", true, null);
         toggle("Home button goes to the top of the page", "homeTop", true, null);
         toggle("Small buzz when tapping", "buzz", true, null);
         toggle("Keep the links at the bottom faint", "faintLink", true, null);
@@ -149,6 +153,13 @@ public class SettingsActivity extends Activity {
         row("See this app on GitHub", "Source code and past versions",
                 () -> open(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Eli1230t2/simple-home"))));
 
+        header("Save and restore");
+        row("Save this setup to a file", "Apps, folders, people and settings. It holds names and phone numbers, so keep it private",
+                () -> pickFile(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+                        .putExtra(Intent.EXTRA_TITLE, "simple-home-backup.json"), SAVE_FILE));
+        row("Restore a setup from a file", "Replaces what is here now. Widgets have to be added again on a new phone",
+                () -> pickFile(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), OPEN_FILE));
+
         header("Start over");
         row("Reset sizes and colors", "Keeps your apps, people, widgets and town", () -> confirm(
                 "Reset sizes and colors?", "Reset", () -> {
@@ -161,13 +172,34 @@ public class SettingsActivity extends Activity {
                 "Go back to the usual apps?", "Replace", () -> p.edit().remove("apps").apply()));
     }
 
-    private static final List<String> KEEP = List.of("apps", "folders", "listGrouped", "lock", "hidden", "findHidden", "people", "widgets", "town", "lat", "lon",
+    private static final List<String> KEEP = List.of("apps", "folders", "addNew", "listGrouped", "lock", "hidden", "findHidden", "people", "widgets", "town", "lat", "lon",
             "weather", "weatherAt", "autoUpdate", "updateQuiet", "updateHours", "updateNote", "askCall");
 
     private void confirm(String question, String yes, Runnable action) {
         new AlertDialog.Builder(this).setTitle(question)
                 .setPositiveButton(yes, (d, w) -> { action.run(); build(); })
                 .setNegativeButton("Cancel", null).show();
+    }
+
+    private void pickFile(Intent i, int request) {
+        try {
+            startActivityForResult(i.addCategory(Intent.CATEGORY_OPENABLE), request);
+        } catch (ActivityNotFoundException e) { toast("This phone has no files app"); }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        Uri file = result == RESULT_OK && data != null ? data.getData() : null;
+        if (file == null) return;
+        if (request == SAVE_FILE) work(() -> {
+            Backup.save(this, file);
+            return "Saved";
+        }, "That could not be saved");
+        if (request == OPEN_FILE) confirm("Replace this setup with the one in the file?", "Restore", () -> work(() -> {
+            Backup.restore(this, file);
+            UpdateJob.schedule(this);
+            return "Restored";
+        }, "That file is not a Simple Home setup"));
     }
 
     private void orderPage() {

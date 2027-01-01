@@ -7,6 +7,9 @@ A simple, easy-to-read home screen for Android. Everything is on one page that s
 - An All apps link that lists everything on the phone, top to bottom. Hold an app to hide it or add it to the home screen
 - Folders with names and colors, on the home screen and in All apps
 - Hold an app to put it in a folder, or select several at once. A lock turns holding off on the home screen
+- Hold and drag an app to move it, or drop it on another app to make a folder
+- Swipe down at the top of the page for notifications
+- Save the whole setup to a file, and restore it on a new or reset phone
 - Shortcuts from inside apps, next to the apps themselves
 - People to call, with their names in large text
 - Widgets, for things like a TV remote
