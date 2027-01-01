@@ -3,22 +3,12 @@ package io.github.eli1230t2.simplehome;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.role.RoleManager;
-import android.appwidget.AppWidgetHost;
-import android.appwidget.AppWidgetManager;
-import android.appwidget.AppWidgetProviderInfo;
 import android.content.ActivityNotFoundException;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.LauncherActivityInfo;
-import android.content.pm.LauncherApps;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Process;
-import android.provider.ContactsContract;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -41,16 +31,12 @@ import java.util.List;
 
 /** Settings for the home screen. Plain rows, one thing per row. */
 public class SettingsActivity extends Activity {
-    private static final int PICK_PERSON = 1, BIND_WIDGET = 2, SET_UP_WIDGET = 3, BE_HOME = 4;
+    private static final int BE_HOME = 4;
 
     private LinearLayout page;
-    private AppWidgetHost host;
-    private int widgetId = -1;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) widgetId = state.getInt("widgetId", -1);
-        host = new AppWidgetHost(getApplicationContext(), HomeActivity.HOST_ID);
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
@@ -63,11 +49,6 @@ public class SettingsActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         setContentView(scroll);
-    }
-
-    @Override protected void onSaveInstanceState(Bundle out) {
-        super.onSaveInstanceState(out);
-        out.putInt("widgetId", widgetId);
     }
 
     @Override protected void onResume() { super.onResume(); build(); }
@@ -90,8 +71,7 @@ public class SettingsActivity extends Activity {
         });
 
         header("Apps");
-        row("Add or remove apps", "Choose what is on the page", this::chooseApps);
-        row("Change the order of apps", "Move them up or down", this::orderApps);
+        row("Choose apps", "Add, remove or move them", () -> PickActivity.open(this, PickActivity.APPS));
         int cols = p.getInt("cols", 4);
         choice("Apps in each row", "cols", 4, new int[]{3, 4, 5}, "3", "4", "5");
         choice("Icon size", "icon", cols == 3 ? 74 : 60, new int[]{48, 60, 74, 90},
@@ -108,16 +88,9 @@ public class SettingsActivity extends Activity {
                 () -> open(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
 
         header("People to call");
-        row("Add a person", "Pick someone from your contacts", () -> {
-            try {
-                startActivityForResult(new Intent(Intent.ACTION_PICK,
-                        ContactsContract.CommonDataKinds.Phone.CONTENT_URI), PICK_PERSON);
-            } catch (ActivityNotFoundException e) { toast("No contacts app was found"); }
-        });
         List<JSONObject> people = Store.list(this, "people");
-        if (!people.isEmpty()) row("Change or remove people", names(people, o -> o.optString("name")), () ->
-                arrange("People to call", people, o -> o.optString("name"), true,
-                        () -> Store.saveList(this, "people", people), null));
+        row("Choose people", people.isEmpty() ? "Nobody added yet" : names(people, o -> o.optString("name")),
+                () -> PickActivity.open(this, PickActivity.PEOPLE));
         toggle("Ask before calling", "askCall", false, null);
         choice("Size of names", "peopleSize", 24, new int[]{20, 24, 30, 36},
                 "Small", "Medium", "Large", "Extra large");
@@ -136,12 +109,9 @@ public class SettingsActivity extends Activity {
         choice("Temperature", "unit", 0, new int[]{0, 1, 2}, "Automatic", "Fahrenheit", "Celsius");
 
         header("Widgets");
-        row("Add a widget", "For example a remote or a light button", this::chooseWidget);
-        List<JSONObject> widgets = Store.list(this, "widgets");
-        if (!widgets.isEmpty()) row("Change or remove widgets", names(widgets, this::widgetName), () ->
-                arrange("Widgets", widgets, this::widgetName, true,
-                        () -> Store.saveList(this, "widgets", widgets), this::resizeWidget));
-
+        int count = Store.list(this, "widgets").size();
+        row("Choose widgets", count == 0 ? "None yet. For example a remote or a light button" : count + " on your home screen",
+                () -> PickActivity.open(this, PickActivity.WIDGETS));
         choice("Height of each widget row", "widgetRow", 96, new int[]{80, 96, 120}, "Short", "Medium", "Tall");
 
         header("The page");
@@ -199,45 +169,7 @@ public class SettingsActivity extends Activity {
                 case "people": return "People to call";
                 default: return "Apps";
             }
-        }, false, () -> Store.prefs(this).edit().putString("sections", String.join(",", parts)).apply(), null);
-    }
-
-    // ---- apps ----
-
-    private List<LauncherActivityInfo> installedApps() {
-        List<LauncherActivityInfo> all = new ArrayList<>(getSystemService(LauncherApps.class)
-                .getActivityList(null, Process.myUserHandle()));
-        all.sort((a, b) -> a.getLabel().toString().compareToIgnoreCase(b.getLabel().toString()));
-        return all;
-    }
-
-    private void chooseApps() {
-        List<LauncherActivityInfo> all = installedApps();
-        List<String> chosen = Store.apps(this);
-        String[] labels = new String[all.size()];
-        boolean[] on = new boolean[all.size()];
-        for (int i = 0; i < labels.length; i++) {
-            labels[i] = all.get(i).getLabel().toString();
-            on[i] = chosen.contains(all.get(i).getComponentName().flattenToString());
-        }
-        new AlertDialog.Builder(this).setTitle("Add or remove apps")
-                .setMultiChoiceItems(labels, on, (d, i, checked) -> {
-                    String name = all.get(i).getComponentName().flattenToString();
-                    chosen.remove(name);
-                    if (checked) chosen.add(name);
-                })
-                .setPositiveButton("Save", (d, w) -> { Store.saveApps(this, chosen); build(); })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void orderApps() {
-        List<String> apps = Store.apps(this);
-        PackageManager pm = getPackageManager();
-        arrange("Order of apps", apps, flat -> {
-            try {
-                return pm.getActivityInfo(Store.component(flat), 0).loadLabel(pm).toString();
-            } catch (PackageManager.NameNotFoundException e) { return "(removed app)"; }
-        }, true, () -> Store.saveApps(this, apps), null);
+        }, () -> Store.prefs(this).edit().putString("sections", String.join(",", parts)).apply());
     }
 
     // ---- weather, updates ----
@@ -285,112 +217,8 @@ public class SettingsActivity extends Activity {
         }).start();
     }
 
-    // ---- widgets ----
-
-    private String widgetName(JSONObject w) {
-        AppWidgetProviderInfo i = AppWidgetManager.getInstance(this).getAppWidgetInfo(w.optInt("id"));
-        return i == null ? "(removed widget)" : widgetName(i);
-    }
-
-    private String widgetName(AppWidgetProviderInfo i) {
-        PackageManager pm = getPackageManager();
-        String app;
-        try {
-            app = pm.getApplicationInfo(i.provider.getPackageName(), 0).loadLabel(pm).toString();
-        } catch (PackageManager.NameNotFoundException e) { app = i.provider.getPackageName(); }
-        return app + ": " + i.loadLabel(pm);
-    }
-
-    private void chooseWidget() {
-        List<AppWidgetProviderInfo> all = new ArrayList<>(
-                AppWidgetManager.getInstance(this).getInstalledProviders());
-        all.sort((a, b) -> widgetName(a).compareToIgnoreCase(widgetName(b)));
-        String[] labels = new String[all.size()];
-        for (int i = 0; i < labels.length; i++) labels[i] = widgetName(all.get(i));
-        new AlertDialog.Builder(this).setTitle("Add a widget").setItems(labels, (d, i) -> {
-            ComponentName provider = all.get(i).provider;
-            widgetId = host.allocateAppWidgetId();
-            if (AppWidgetManager.getInstance(this).bindAppWidgetIdIfAllowed(widgetId, provider)) setUpWidget();
-            else startActivityForResult(new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, provider), BIND_WIDGET);
-        }).setNegativeButton("Cancel", null).show();
-    }
-
-    private void setUpWidget() {
-        AppWidgetProviderInfo info = AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId);
-        if (info == null) { dropWidget(); return; }
-        if (info.configure == null) { keepWidget(); return; }
-        try {
-            host.startAppWidgetConfigureActivityForResult(this, widgetId, 0, SET_UP_WIDGET, null);
-        } catch (ActivityNotFoundException | SecurityException e) { keepWidget(); }
-    }
-
-    private void keepWidget() {
-        AppWidgetProviderInfo info = AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId);
-        if (info == null) { dropWidget(); return; }
-        float density = getResources().getDisplayMetrics().density;
-        int cell = getResources().getDisplayMetrics().widthPixels / 4;
-        int cols = Math.min(4, Math.max(1, (int) Math.ceil(info.minWidth / (double) cell)));
-        int rows = Math.min(4, Math.max(1, (int) Math.ceil(info.minHeight / density / 96)));
-        List<JSONObject> widgets = Store.list(this, "widgets");
-        widgets.add(Store.object("id", widgetId, "c", cols, "r", rows));
-        Store.saveList(this, "widgets", widgets);
-        widgetId = -1;
-        build();
-    }
-
-    private void dropWidget() {
-        if (widgetId != -1) host.deleteAppWidgetId(widgetId);
-        widgetId = -1;
-    }
-
-    private void resizeWidget(JSONObject w) {
-        String[] labels = new String[16];
-        for (int i = 0; i < 16; i++) labels[i] = (i % 4 + 1) + " wide, " + (i / 4 + 1) + " tall";
-        new AlertDialog.Builder(this).setTitle("Widget size")
-                .setSingleChoiceItems(labels, (w.optInt("r", 1) - 1) * 4 + w.optInt("c", 4) - 1, (d, i) -> {
-                    List<JSONObject> all = Store.list(this, "widgets");
-                    for (JSONObject o : all) if (o.optInt("id") == w.optInt("id")) {
-                        all.set(all.indexOf(o), Store.object("id", w.optInt("id"), "c", i % 4 + 1, "r", i / 4 + 1));
-                        break;
-                    }
-                    Store.saveList(this, "widgets", all);
-                    d.dismiss();
-                    build();
-                }).setNegativeButton("Cancel", null).show();
-    }
-
-    // ---- results from other screens ----
-
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        boolean ok = result == RESULT_OK;
-        if (request == BIND_WIDGET) { if (ok) setUpWidget(); else dropWidget(); }
-        if (request == SET_UP_WIDGET) { if (ok) keepWidget(); else dropWidget(); }
-        if (request == PICK_PERSON && ok && data != null && data.getData() != null) addPerson(data.getData());
-    }
-
-    private void addPerson(Uri picked) {
-        String[] want = {ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER};
-        try (Cursor c = getContentResolver().query(picked, want, null, null, null)) {
-            if (c == null || !c.moveToFirst() || c.getString(1) == null) {
-                toast("That contact has no phone number");
-                return;
-            }
-            String name = c.getString(0) == null ? c.getString(1) : c.getString(0);
-            List<JSONObject> people = Store.list(this, "people");
-            people.add(Store.object("name", name, "number", c.getString(1)));
-            Store.saveList(this, "people", people);
-        } catch (RuntimeException e) {
-            toast("That contact could not be added");
-        }
-    }
-
     // ---- building blocks ----
 
-    private interface Action<T> { void on(T item); }
     private interface Name<T> { String of(T item); }
 
     private static <T> String names(List<T> items, Name<T> name) {
@@ -399,46 +227,35 @@ public class SettingsActivity extends Activity {
         return String.join(", ", out);
     }
 
-    /** A list with up, down and remove buttons. Changes are saved as they are made. */
-    private <T> void arrange(String title, List<T> items, Name<T> name, boolean removable,
-                             Runnable save, Action<T> resize) {
+    /** A list with up and down buttons. Changes are saved as they are made. */
+    private <T> void arrange(String title, List<T> items, Name<T> name, Runnable save) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(8), 0);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
-                .setPositiveButton("Done", null).setOnDismissListener(d -> build()).create();
         Runnable[] draw = new Runnable[1];
         draw[0] = () -> {
             box.removeAllViews();
             for (int i = 0; i < items.size(); i++) {
                 int at = i;
-                T item = items.get(i);
+                String text = name.of(items.get(i));
                 LinearLayout row = new LinearLayout(this);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 TextView label = new TextView(this);
-                label.setText(name.of(item));
+                label.setText(text);
                 label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
                 row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-                if (resize != null) small(row, "Size", "Change size of " + name.of(item), true,
-                        () -> { dialog.dismiss(); resize.on(item); });
-                small(row, "\u25B2", "Move " + name.of(item) + " up", at > 0,
+                small(row, "\u25B2", "Move " + text + " up", at > 0,
                         () -> { Collections.swap(items, at, at - 1); save.run(); draw[0].run(); });
-                small(row, "\u25BC", "Move " + name.of(item) + " down", at < items.size() - 1,
+                small(row, "\u25BC", "Move " + text + " down", at < items.size() - 1,
                         () -> { Collections.swap(items, at, at + 1); save.run(); draw[0].run(); });
-                if (removable) small(row, "\u2715", "Remove " + name.of(item), true, () -> {
-                    T gone = items.remove(at);
-                    if (gone instanceof JSONObject && ((JSONObject) gone).has("id"))
-                        host.deleteAppWidgetId(((JSONObject) gone).optInt("id"));
-                    save.run();
-                    draw[0].run();
-                });
                 box.addView(row);
             }
         };
         draw[0].run();
-        dialog.show();
+        new AlertDialog.Builder(this).setTitle(title).setView(scroll)
+                .setPositiveButton("Done", null).setOnDismissListener(d -> build()).show();
     }
 
     private void small(LinearLayout row, String text, String description, boolean enabled, Runnable action) {

@@ -44,8 +44,6 @@ import java.util.List;
 public class HomeActivity extends Activity {
     static final int HOST_ID = 1;
     private static final int WIDGET_ROW_DP = 96;
-    private static final int[] PEOPLE_COLORS =
-            {0xFF3E6FE0, 0xFF2E9E6B, 0xFFC2622D, 0xFF8A56C9, 0xFFC0426B, 0xFF2A8C9E};
 
     private AppWidgetHost host;
     private LauncherApps launcherApps;
@@ -229,14 +227,9 @@ public class HomeActivity extends Activity {
             panel.setCornerRadius(dp(26));
             row.setBackground(panel);
 
-            TextView initial = text(name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1)), 22, true);
-            initial.setShadowLayer(0, 0, 0, 0);
-            initial.setGravity(Gravity.CENTER);
-            GradientDrawable circle = new GradientDrawable();
-            circle.setShape(GradientDrawable.OVAL);
-            circle.setColor(PEOPLE_COLORS[i % PEOPLE_COLORS.length]);
-            initial.setBackground(circle);
-            row.addView(initial, new LinearLayout.LayoutParams(dp(52), dp(52)));
+            ImageView face = new ImageView(this);
+            face.setImageDrawable(Art.person(this, name, people.get(i).optString("photo"), dp(56)));
+            row.addView(face, new LinearLayout.LayoutParams(dp(56), dp(56)));
 
             TextView label = text(name, size("peopleSize", 24), true);
             label.setMaxLines(2);

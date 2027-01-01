@@ -33,6 +33,8 @@ There are no accounts, ads or tracking. The app connects to:
 - `api.github.com` and GitHub's download servers, for updates
 - `open-meteo.com`, for weather, using the town you type in
 
+If you allow it, the "People to call" page lists your contacts so you can choose who to add. Contacts are never sent anywhere.
+
 The notification count needs Android's notification access. The app counts notifications and does not read, store or send what they say.
 
 ## Build
