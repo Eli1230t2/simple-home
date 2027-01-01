@@ -4,6 +4,8 @@ A simple, easy-to-read home screen for Android. Everything is on one page that s
 
 - Big time, date and weather at the top
 - Your apps in a grid, starting with the usual phone apps
+- An All apps link that lists everything on the phone, top to bottom
+- Shortcuts from inside apps, next to the apps themselves
 - People to call, with their names in large text
 - Widgets, for things like a TV remote
 - A number on apps with new messages or missed calls (optional)

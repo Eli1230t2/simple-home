@@ -13,6 +13,7 @@ import android.content.Intent;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
 import android.database.Cursor;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -53,7 +54,7 @@ import java.util.function.Supplier;
 
 /** Full pages, with pictures, for choosing apps, people and widgets. Changes save right away. */
 public class PickActivity extends Activity {
-    static final String APPS = "apps", PEOPLE = "people", WIDGETS = "widgets";
+    static final String APPS = "apps", ALL = "all", PEOPLE = "people", WIDGETS = "widgets";
     private static final int BIND_WIDGET = 2, SET_UP_WIDGET = 3;
 
     private static final class Row {
@@ -87,6 +88,7 @@ public class PickActivity extends Activity {
     private int textColor, quietColor, accent;
 
     private List<LauncherActivityInfo> apps = new ArrayList<>();
+    private List<ShortcutInfo> shortcuts = new ArrayList<>();
     private List<Contact> contacts = new ArrayList<>();
     private final Map<String, List<AppWidgetProviderInfo>> widgets = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private boolean loaded;
@@ -107,7 +109,7 @@ public class PickActivity extends Activity {
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text(what.equals(APPS) ? "Apps" : what.equals(PEOPLE) ? "People to call" : "Widgets",
+        TextView title = text(what.equals(APPS) ? "Apps" : what.equals(ALL) ? "All apps" : what.equals(PEOPLE) ? "People to call" : "Widgets",
                 28, textColor);
         title.setPadding(dp(20), dp(20), dp(20), dp(10));
         page.addView(title);
@@ -170,7 +172,12 @@ public class PickActivity extends Activity {
             List<LauncherActivityInfo> a = new ArrayList<>();
             List<Contact> p = new ArrayList<>();
             Map<String, List<AppWidgetProviderInfo>> w = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            List<ShortcutInfo> offered = new ArrayList<>();
             if (what.equals(APPS)) {
+                offered.addAll(Shortcuts.all(this));
+                offered.sort((x, y) -> Shortcuts.label(x).compareToIgnoreCase(Shortcuts.label(y)));
+            }
+            if (what.equals(APPS) || what.equals(ALL)) {
                 a.addAll(getSystemService(LauncherApps.class).getActivityList(null, Process.myUserHandle()));
                 a.sort((x, y) -> x.getLabel().toString().compareToIgnoreCase(y.getLabel().toString()));
             } else if (what.equals(PEOPLE)) {
@@ -182,6 +189,7 @@ public class PickActivity extends Activity {
             List<Contact> people = p;
             runOnUiThread(() -> {
                 apps = a;
+                shortcuts = offered;
                 contacts = people;
                 widgets.clear();
                 widgets.putAll(w);
@@ -243,6 +251,7 @@ public class PickActivity extends Activity {
     private void show() {
         rows.clear();
         if (what.equals(APPS)) showApps();
+        else if (what.equals(ALL)) showAll();
         else if (what.equals(PEOPLE)) showPeople();
         else showWidgets();
         if (!loaded) rows.add(new Row("Loading...", null));
@@ -251,44 +260,83 @@ public class PickActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
-    private void showApps() {
-        List<String> chosen = Store.apps(this);
-        PackageManager pm = getPackageManager();
-        if (query.isEmpty() && !chosen.isEmpty()) {
-            header("On your home screen");
-            for (int i = 0; i < chosen.size(); i++) {
-                String flat = chosen.get(i);
-                String name;
-                try {
-                    name = pm.getActivityInfo(Store.component(flat), 0).loadLabel(pm).toString();
-                } catch (PackageManager.NameNotFoundException e) { name = "(removed app)"; }
-                Row r = new Row(name, null);
-                r.key = flat;
-                r.picture = () -> activityIcon(flat);
-                arrange(r, chosen, i, () -> Store.saveApps(this, chosen), null);
-            }
-        }
-        header("All apps");
+    /** Every app on the phone, top to bottom. Tapping one opens it. */
+    private void showAll() {
         for (LauncherActivityInfo a : apps) {
             String name = a.getLabel().toString(), flat = a.getComponentName().flattenToString();
             if (!matches(name)) continue;
             Row r = new Row(name, null);
             r.key = flat;
-            r.picture = () -> activityIcon(flat);
-            r.checked = chosen.contains(flat);
+            r.picture = () -> entryIcon(flat);
             r.tap = () -> {
-                List<String> now = Store.apps(this);
-                if (!now.remove(flat)) now.add(flat);
-                Store.saveApps(this, now);
-                keepPlace(Store.apps(this).size() - chosen.size());
+                try {
+                    getSystemService(LauncherApps.class)
+                            .startMainActivity(a.getComponentName(), Process.myUserHandle(), null, null);
+                } catch (RuntimeException e) {
+                    Toast.makeText(this, "That app could not be opened", Toast.LENGTH_LONG).show();
+                }
             };
             rows.add(r);
         }
     }
 
-    private Drawable activityIcon(String flat) {
+    private void showApps() {
+        List<String> chosen = Store.apps(this);
+        if (query.isEmpty() && !chosen.isEmpty()) {
+            header("On your home screen");
+            for (int i = 0; i < chosen.size(); i++) {
+                String entry = chosen.get(i);
+                Row r = new Row(entryName(entry), Shortcuts.is(entry) ? appName(Shortcuts.pkg(entry)) + " shortcut" : null);
+                r.key = entry;
+                r.picture = () -> entryIcon(entry);
+                arrange(r, chosen, i, () -> Store.saveApps(this, chosen), null);
+            }
+        }
+        header("All apps");
+        for (LauncherActivityInfo a : apps) {
+            String name = a.getLabel().toString();
+            if (matches(name)) choice(name, null, a.getComponentName().flattenToString(), chosen);
+        }
+        List<ShortcutInfo> found = new ArrayList<>();
+        for (ShortcutInfo s : shortcuts)
+            if (matches(Shortcuts.label(s), appName(s.getPackage()))) found.add(s);
+        if (!found.isEmpty()) header("Shortcuts inside apps");
+        for (ShortcutInfo s : found)
+            choice(Shortcuts.label(s), appName(s.getPackage()), Shortcuts.entry(s), chosen);
+    }
+
+    private void choice(String name, String detail, String entry, List<String> chosen) {
+        Row r = new Row(name, detail);
+        r.key = entry;
+        r.picture = () -> entryIcon(entry);
+        r.checked = chosen.contains(entry);
+        r.tap = () -> {
+            List<String> now = Store.apps(this);
+            if (!now.remove(entry)) now.add(entry);
+            Store.saveApps(this, now);
+            keepPlace(0);
+        };
+        rows.add(r);
+    }
+
+    private String entryName(String entry) {
+        if (Shortcuts.is(entry)) {
+            ShortcutInfo s = Shortcuts.find(this, entry);
+            return s == null ? "(removed shortcut)" : Shortcuts.label(s);
+        }
         try {
-            return getPackageManager().getActivityIcon(Store.component(flat));
+            PackageManager pm = getPackageManager();
+            return pm.getActivityInfo(Store.component(entry), 0).loadLabel(pm).toString();
+        } catch (PackageManager.NameNotFoundException e) { return "(removed app)"; }
+    }
+
+    private Drawable entryIcon(String entry) {
+        if (Shortcuts.is(entry)) {
+            ShortcutInfo s = Shortcuts.find(this, entry);
+            return s == null ? null : Shortcuts.icon(this, s);
+        }
+        try {
+            return getPackageManager().getActivityIcon(Store.component(entry));
         } catch (PackageManager.NameNotFoundException e) { return null; }
     }
 

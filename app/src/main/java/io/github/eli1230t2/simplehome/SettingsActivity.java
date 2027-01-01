@@ -72,6 +72,7 @@ public class SettingsActivity extends Activity {
 
         header("Apps");
         row("Choose apps", "Add, remove or move them", () -> PickActivity.open(this, PickActivity.APPS));
+        toggle("Show the All apps link", "allApps", true, null);
         int cols = p.getInt("cols", 4);
         choice("Apps in each row", "cols", 4, new int[]{3, 4, 5}, "3", "4", "5");
         choice("Icon size", "icon", cols == 3 ? 74 : 60, new int[]{48, 60, 74, 90},
@@ -123,7 +124,7 @@ public class SettingsActivity extends Activity {
         toggle("Turn sideways with the phone", "rotate", false, null);
         toggle("Home button goes to the top of the page", "homeTop", true, null);
         toggle("Small buzz when tapping", "buzz", true, null);
-        toggle("Keep the settings link faint", "faintLink", true, null);
+        toggle("Keep the links at the bottom faint", "faintLink", true, null);
 
         header("Updates");
         toggle("Update automatically", "autoUpdate", true, () -> UpdateJob.schedule(this));

@@ -12,8 +12,10 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -53,6 +55,7 @@ public class HomeActivity extends Activity {
     private String pendingCall;
 
     private final LauncherApps.Callback appChanges = new LauncherApps.Callback() {
+        @Override public void onShortcutsChanged(String p, List<ShortcutInfo> s, UserHandle u) { build(); }
         @Override public void onPackageRemoved(String p, UserHandle u) { build(); }
         @Override public void onPackageAdded(String p, UserHandle u) { build(); }
         @Override public void onPackageChanged(String p, UserHandle u) { build(); }
@@ -133,12 +136,18 @@ public class HomeActivity extends Activity {
         // Keeps the settings out of the way: below everything else, small and faint.
         View gap = new View(this);
         page.addView(gap, new LinearLayout.LayoutParams(-1, dp(48), 1));
-        TextView settings = text("Home screen settings", 14, false);
-        settings.setAlpha(on("faintLink", true) ? 0.65f : 1);
-        settings.setGravity(Gravity.CENTER);
-        settings.setPadding(0, dp(16), 0, dp(20));
-        settings.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
-        page.addView(settings, new LinearLayout.LayoutParams(-1, -2));
+        if (on("allApps", true))
+            addQuietLink("All apps", () -> PickActivity.open(this, PickActivity.ALL));
+        addQuietLink("Home screen settings", () -> startActivity(new Intent(this, SettingsActivity.class)));
+    }
+
+    private void addQuietLink(String label, Runnable open) {
+        TextView link = text(label, 14, false);
+        link.setAlpha(on("faintLink", true) ? 0.65f : 1);
+        link.setGravity(Gravity.CENTER);
+        link.setPadding(0, dp(16), 0, dp(16));
+        link.setOnClickListener(v -> { buzz(v); open.run(); });
+        page.addView(link, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void addClock() {
@@ -248,27 +257,39 @@ public class HomeActivity extends Activity {
     }
 
     private void addApps() {
-        int cols = Store.prefs(this).getInt("cols", 4);
-        PackageManager pm = getPackageManager();
+        int cols = size("cols", 4);
         LinearLayout row = null;
         int n = 0;
-        for (String flat : Store.apps(this)) {
-            ComponentName c = Store.component(flat);
-            if (c == null || !launcherApps.isActivityEnabled(c, Process.myUserHandle())) continue;
-            if (n % cols == 0) {
+        for (String entry : Store.apps(this)) {
+            View tile = Shortcuts.is(entry) ? shortcutTile(entry, cols) : appTile(entry, cols);
+            if (tile == null) continue;
+            if (n++ % cols == 0) {
                 row = new LinearLayout(this);
                 row.setWeightSum(cols);
                 page.addView(row, new LinearLayout.LayoutParams(-1, -2));
             }
-            try {
-                row.addView(appTile(pm, c, cols), new LinearLayout.LayoutParams(0, -2, 1));
-                n++;
-            } catch (PackageManager.NameNotFoundException ignored) { }
+            row.addView(tile, new LinearLayout.LayoutParams(0, -2, 1));
         }
     }
 
-    private View appTile(PackageManager pm, ComponentName c, int cols)
-            throws PackageManager.NameNotFoundException {
+    private View appTile(String entry, int cols) {
+        PackageManager pm = getPackageManager();
+        ComponentName c = Store.component(entry);
+        if (c == null || !launcherApps.isActivityEnabled(c, Process.myUserHandle())) return null;
+        try {
+            return tile(pm.getActivityIcon(c), pm.getActivityInfo(c, 0).loadLabel(pm),
+                    on("badges", true) ? Badges.count(c.getPackageName()) : 0, cols,
+                    () -> launcherApps.startMainActivity(c, Process.myUserHandle(), null, null));
+        } catch (PackageManager.NameNotFoundException e) { return null; }
+    }
+
+    private View shortcutTile(String entry, int cols) {
+        ShortcutInfo s = Shortcuts.find(this, entry);
+        if (s == null) return null;
+        return tile(Shortcuts.icon(this, s), Shortcuts.label(s), 0, cols, () -> Shortcuts.start(this, entry));
+    }
+
+    private View tile(Drawable picture, CharSequence name, int count, int cols, Runnable open) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -278,9 +299,8 @@ public class HomeActivity extends Activity {
         int size = Math.min(dp(size("icon", cols == 3 ? 74 : 60)), (int) cell);
         FrameLayout frame = new FrameLayout(this);
         ImageView icon = new ImageView(this);
-        icon.setImageDrawable(pm.getActivityIcon(c));
+        icon.setImageDrawable(picture);
         frame.addView(icon, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
-        int count = on("badges", true) ? Badges.count(c.getPackageName()) : 0;
         if (count > 0) {
             TextView badge = new TextView(this);
             badge.setText(count > 99 ? "99+" : String.valueOf(count));
@@ -297,16 +317,15 @@ public class HomeActivity extends Activity {
         }
         tile.addView(frame, new LinearLayout.LayoutParams(size + dp(12), size + dp(6)));
 
-        CharSequence name = pm.getActivityInfo(c, 0).loadLabel(pm);
         int sp = size("labelSize", cols == 3 ? 16 : 13);
         TextView label = text(name, sp, false);
-        label.setGravity(Gravity.CENTER);
-        // Long names shrink to fit before they are cut off.
-        label.setMaxLines(1);
+        // Names use up to two lines, and shrink before they are cut off.
+        label.setGravity(Gravity.CENTER_HORIZONTAL);
+        label.setIncludeFontPadding(false);
+        label.setMaxLines(name.toString().trim().contains(" ") ? 2 : 1);
         label.setEllipsize(TextUtils.TruncateAt.END);
-        label.setAutoSizeTextTypeUniformWithConfiguration(9, sp, 1,
-                TypedValue.COMPLEX_UNIT_SP);
-        float line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp * 1.5f,
+        label.setAutoSizeTextTypeUniformWithConfiguration(9, sp, 1, TypedValue.COMPLEX_UNIT_SP);
+        float line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp * 2.5f,
                 getResources().getDisplayMetrics());
         LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(-1, Math.round(line));
         labelSize.topMargin = dp(4);
@@ -315,9 +334,9 @@ public class HomeActivity extends Activity {
         tile.setOnClickListener(v -> {
             buzz(v);
             try {
-                launcherApps.startMainActivity(c, Process.myUserHandle(), null, null);
+                open.run();
             } catch (RuntimeException e) {
-                Toast.makeText(this, "That app could not be opened", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "That could not be opened", Toast.LENGTH_LONG).show();
             }
         });
         return tile;

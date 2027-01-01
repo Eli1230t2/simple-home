@@ -58,7 +58,9 @@ final class Store {
     }
 
     static void saveApps(Context c, List<String> apps) {
+        List<String> before = prefs(c).contains("apps") ? apps(c) : new ArrayList<>();
         prefs(c).edit().putString("apps", new JSONArray(apps).toString()).apply();
+        Shortcuts.pin(c, before, apps);
     }
 
     private static List<String> defaultApps(Context c) {
