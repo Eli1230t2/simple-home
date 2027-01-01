@@ -62,7 +62,7 @@ final class Store {
     }
 
     /** Some apps swap their icon by switching to another launcher entry. Follow them. */
-    private static String current(Context c, String entry) {
+    static String current(Context c, String entry) {
         ComponentName was = Shortcuts.is(entry) ? null : component(entry);
         if (was == null) return entry;
         PackageManager pm = c.getPackageManager();
@@ -87,10 +87,17 @@ final class Store {
         prefs(c).edit().putStringSet("hidden", now).apply();
     }
 
+    /** What is on the page and in every folder. */
+    static List<String> everything(Context c) {
+        List<String> out = prefs(c).contains("apps") ? apps(c) : new ArrayList<>();
+        for (Folders.Folder f : Folders.all(c)) out.addAll(f.apps);
+        return out;
+    }
+
     static void saveApps(Context c, List<String> apps) {
-        List<String> before = prefs(c).contains("apps") ? apps(c) : new ArrayList<>();
+        List<String> before = everything(c);
         prefs(c).edit().putString("apps", new JSONArray(apps).toString()).apply();
-        Shortcuts.pin(c, before, apps);
+        Shortcuts.pin(c, before, everything(c));
     }
 
     private static List<String> defaultApps(Context c) {

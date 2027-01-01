@@ -72,7 +72,12 @@ public class SettingsActivity extends Activity {
 
         header("Apps");
         row("Choose apps", "Add, remove or move them", () -> PickActivity.open(this, PickActivity.APPS));
+        int folders = Folders.all(this).size();
+        row("Folders", folders == 0 ? "None yet. Put games or shopping apps together" : folders == 1 ? "1 folder" : folders + " folders",
+                () -> PickActivity.open(this, PickActivity.FOLDERS));
+        toggle("Lock the home screen, so holding an app does nothing", "lock", false, null);
         toggle("Show the All apps link", "allApps", true, null);
+        toggle("List apps in All apps even if they are in a folder", "listGrouped", true, null);
         int hidden = Store.hidden(this).size();
         row("Hide apps", hidden == 0 ? "Keep apps out of the All apps list" : hidden + " hidden from All apps",
                 () -> PickActivity.open(this, PickActivity.HIDDEN));
@@ -156,7 +161,7 @@ public class SettingsActivity extends Activity {
                 "Go back to the usual apps?", "Replace", () -> p.edit().remove("apps").apply()));
     }
 
-    private static final List<String> KEEP = List.of("apps", "hidden", "findHidden", "people", "widgets", "town", "lat", "lon",
+    private static final List<String> KEEP = List.of("apps", "folders", "listGrouped", "lock", "hidden", "findHidden", "people", "widgets", "town", "lat", "lon",
             "weather", "weatherAt", "autoUpdate", "updateQuiet", "updateHours", "updateNote", "askCall");
 
     private void confirm(String question, String yes, Runnable action) {

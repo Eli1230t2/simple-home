@@ -5,6 +5,8 @@ A simple, easy-to-read home screen for Android. Everything is on one page that s
 - Big time, date and weather at the top
 - Your apps in a grid, starting with the usual phone apps
 - An All apps link that lists everything on the phone, top to bottom. Hold an app to hide it or add it to the home screen
+- Folders with names and colors, on the home screen and in All apps
+- Hold an app to put it in a folder, or select several at once. A lock turns holding off on the home screen
 - Shortcuts from inside apps, next to the apps themselves
 - People to call, with their names in large text
 - Widgets, for things like a TV remote

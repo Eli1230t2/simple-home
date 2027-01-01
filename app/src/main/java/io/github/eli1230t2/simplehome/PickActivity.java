@@ -54,12 +54,12 @@ import java.util.function.Supplier;
 
 /** Full pages, with pictures, for choosing apps, people and widgets. Changes save right away. */
 public class PickActivity extends Activity {
-    static final String APPS = "apps", ALL = "all", HIDDEN = "hidden", PEOPLE = "people", WIDGETS = "widgets";
+    static final String APPS = "apps", ALL = "all", HIDDEN = "hidden", FOLDERS = "folders", FOLDER = "folder", PEOPLE = "people", WIDGETS = "widgets";
     private static final int BIND_WIDGET = 2, SET_UP_WIDGET = 3;
 
     private static final class Row {
         String title, detail, key;
-        boolean header;
+        boolean header, inner;
         Boolean checked;
         Supplier<Drawable> picture;
         AppWidgetProviderInfo preview;
@@ -92,9 +92,35 @@ public class PickActivity extends Activity {
     private List<Contact> contacts = new ArrayList<>();
     private final Map<String, List<AppWidgetProviderInfo>> widgets = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     private boolean loaded;
+    private FrameLayout barSlot;
+    private Set<String> selected; // null unless several apps are being chosen
 
     static void open(Context c, String what) {
         c.startActivity(new Intent(c, PickActivity.class).putExtra("what", what));
+    }
+
+    static void openFolder(Context c, String id) {
+        c.startActivity(new Intent(c, PickActivity.class).putExtra("what", FOLDER).putExtra("folder", id));
+    }
+
+    private Folders.Folder folder() {
+        String id = getIntent().getStringExtra("folder");
+        return id == null ? null : Folders.get(this, id);
+    }
+
+    private String folderName() {
+        Folders.Folder f = folder();
+        return f == null ? "Folder" : f.name;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (loaded) show();
+    }
+
+    @Override public void onBackPressed() {
+        if (selected == null) { super.onBackPressed(); return; }
+        stopSelecting();
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -109,7 +135,8 @@ public class PickActivity extends Activity {
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text(what.equals(APPS) ? "Apps" : what.equals(ALL) ? "All apps" : what.equals(HIDDEN) ? "Hide apps" : what.equals(PEOPLE) ? "People to call" : "Widgets",
+        TextView title = text(what.equals(APPS) ? "Apps" : what.equals(ALL) ? "All apps" : what.equals(HIDDEN) ? "Hide apps"
+                : what.equals(FOLDERS) ? "Folders" : what.equals(FOLDER) ? folderName() : what.equals(PEOPLE) ? "People to call" : "Widgets",
                 28, textColor);
         title.setPadding(dp(20), dp(20), dp(20), dp(10));
         page.addView(title);
@@ -141,6 +168,9 @@ public class PickActivity extends Activity {
         list.setClipToPadding(false);
         list.setAdapter(adapter);
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        barSlot = new FrameLayout(this);
+        barSlot.setPadding(dp(10), 0, dp(10), 0);
+        page.addView(barSlot, new LinearLayout.LayoutParams(-1, -2));
         // Keeps the keyboard down until the search box is tapped.
         page.setFocusableInTouchMode(true);
         page.requestFocus();
@@ -173,11 +203,11 @@ public class PickActivity extends Activity {
             List<Contact> p = new ArrayList<>();
             Map<String, List<AppWidgetProviderInfo>> w = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             List<ShortcutInfo> offered = new ArrayList<>();
-            if (what.equals(APPS)) {
+            if (what.equals(APPS) || what.equals(FOLDER)) {
                 offered.addAll(Shortcuts.all(this));
                 offered.sort((x, y) -> Shortcuts.label(x).compareToIgnoreCase(Shortcuts.label(y)));
             }
-            if (what.equals(APPS) || what.equals(ALL) || what.equals(HIDDEN)) {
+            if (!what.equals(PEOPLE) && !what.equals(WIDGETS)) {
                 a.addAll(getSystemService(LauncherApps.class).getActivityList(null, Process.myUserHandle()));
                 a.sort((x, y) -> x.getLabel().toString().compareToIgnoreCase(y.getLabel().toString()));
             } else if (what.equals(PEOPLE)) {
@@ -250,7 +280,9 @@ public class PickActivity extends Activity {
 
     private void show() {
         rows.clear();
-        if (what.equals(APPS)) showApps();
+        showBar();
+        if (what.equals(APPS) || what.equals(FOLDER)) showApps();
+        else if (what.equals(FOLDERS)) showFolders();
         else if (what.equals(ALL)) showAll();
         else if (what.equals(HIDDEN)) showHidden();
         else if (what.equals(PEOPLE)) showPeople();
@@ -261,58 +293,123 @@ public class PickActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
-    /** Every app on the phone, top to bottom. Tapping one opens it. */
+    /** Every app on the phone, top to bottom, with folders first. Tapping one opens it. */
     private void showAll() {
-        Set<String> hidden = Store.hidden(this);
+        Set<String> hidden = Store.hidden(this), grouped = new HashSet<>();
         boolean findHidden = !query.isEmpty() && Store.prefs(this).getBoolean("findHidden", false);
+        if (query.isEmpty()) for (Folders.Folder f : Folders.all(this)) {
+            if (!f.inAll) continue;
+            if (!Store.prefs(this).getBoolean("listGrouped", true)) grouped.addAll(f.apps);
+            boolean isOpen = open.contains(f.id);
+            Row r = folderRow(f, count(f) + (isOpen ? "  \u25B2" : "  \u25BC"));
+            r.tap = () -> { if (!open.remove(f.id)) open.add(f.id); show(); };
+            r.hold = () -> Menus.folder(this, f, this::show).show();
+            rows.add(r);
+            if (isOpen) for (String entry : f.apps)
+                if (Entries.exists(this, entry)) rows.add(appRow(Entries.name(this, entry), entry, f));
+        }
         for (LauncherActivityInfo a : apps) {
             String name = a.getLabel().toString(), flat = a.getComponentName().flattenToString();
-            if (!matches(name)) continue;
+            if (!matches(name) || grouped.contains(flat)) continue;
             if (!findHidden && hidden.contains(a.getComponentName().getPackageName())) continue;
-            Row r = new Row(name, null);
-            r.key = flat;
-            r.picture = () -> entryIcon(flat);
-            r.tap = () -> {
-                try {
-                    getSystemService(LauncherApps.class)
-                            .startMainActivity(a.getComponentName(), Process.myUserHandle(), null, null);
-                } catch (RuntimeException e) {
-                    Toast.makeText(this, "That app could not be opened", Toast.LENGTH_LONG).show();
-                }
-            };
-            r.hold = () -> appOptions(name, flat);
-            rows.add(r);
+            rows.add(appRow(name, flat, null));
         }
     }
 
+    private static String count(Folders.Folder f) { return f.apps.size() == 1 ? "1 app" : f.apps.size() + " apps"; }
+
+    private Row folderRow(Folders.Folder f, String detail) {
+        Row r = new Row(f.name, detail);
+        r.key = "folder:" + f.id + f.color + f.apps;
+        r.picture = () -> Entries.folderIcon(this, f);
+        return r;
+    }
+
+    private Row appRow(String name, String entry, Folders.Folder inside) {
+        Row r = new Row(name, null);
+        r.key = entry;
+        r.inner = inside != null;
+        r.picture = () -> entryIcon(entry);
+        if (selected != null) {
+            r.checked = selected.contains(entry);
+            r.tap = () -> { if (!selected.remove(entry)) selected.add(entry); show(); };
+            return r;
+        }
+        r.tap = () -> {
+            try {
+                Entries.open(this, entry);
+            } catch (RuntimeException e) { Menus.toast(this, "That could not be opened"); }
+        };
+        r.hold = () -> appOptions(name, entry, inside);
+        return r;
+    }
+
     /** What holding an app in the All apps list offers. */
-    private void appOptions(String name, String flat) {
-        String pkg = Store.component(flat).getPackageName();
-        boolean onHome = Store.apps(this).contains(flat), isHidden = Store.hidden(this).contains(pkg);
-        String[] options = {onHome ? "Remove from home screen" : "Add to home screen",
-                isHidden ? "Show in All apps" : "Hide from All apps", "App info"};
-        new AlertDialog.Builder(this).setTitle(name).setItems(options, (d, i) -> {
-            if (i == 0) {
-                List<String> now = Store.apps(this);
-                if (!now.remove(flat)) now.add(flat);
-                Store.saveApps(this, now);
-                Toast.makeText(this, name + (onHome ? " is off" : " is on") + " the home screen",
-                        Toast.LENGTH_SHORT).show();
-            } else if (i == 1) {
-                Store.setHidden(this, pkg, !isHidden);
-                if (!isHidden) Toast.makeText(this,
-                        name + " is hidden. Bring it back in Home screen settings, Hide apps",
-                        Toast.LENGTH_LONG).show();
-                show();
-            } else {
-                try {
-                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.fromParts("package", pkg, null)));
-                } catch (ActivityNotFoundException e) {
-                    Toast.makeText(this, "This phone does not have that screen", Toast.LENGTH_LONG).show();
-                }
-            }
-        }).setNegativeButton("Cancel", null).show();
+    private void appOptions(String name, String entry, Folders.Folder inside) {
+        String pkg = Entries.pkg(entry);
+        boolean onHome = Store.apps(this).contains(entry), isHidden = Store.hidden(this).contains(pkg);
+        Menus.Menu m = new Menus.Menu(this, name);
+        if (inside != null) m.add("Remove from " + inside.name, () -> {
+            Folders.takeOut(this, inside, entry, false);
+            show();
+        });
+        else m.add("Add to folder", () -> Menus.addToFolder(this, List.of(entry), false, this::show));
+        m.add("Select apps", () -> {
+            selected = new java.util.LinkedHashSet<>(List.of(entry));
+            show();
+        });
+        m.add(onHome ? "Remove from home screen" : "Add to home screen", () -> {
+            List<String> now = Store.apps(this);
+            if (!now.remove(entry)) now.add(entry);
+            Store.saveApps(this, now);
+            Menus.toast(this, name + (onHome ? " is off" : " is on") + " the home screen");
+        });
+        if (!Shortcuts.is(entry)) m.add(isHidden ? "Show in All apps" : "Hide from All apps", () -> {
+            Store.setHidden(this, pkg, !isHidden);
+            if (!isHidden) Menus.toast(this, name + " is hidden. Bring it back in Home screen settings, Hide apps");
+            show();
+        });
+        m.add("App info", () -> Menus.appInfo(this, pkg));
+        m.show();
+    }
+
+    private void stopSelecting() { selected = null; show(); }
+
+    private void showBar() {
+        barSlot.removeAllViews();
+        if (selected == null) return;
+        List<String> picked = new ArrayList<>(selected);
+        barSlot.addView(Menus.bar(this, picked.size(), this::stopSelecting,
+                "Home", () -> {
+                    List<String> now = Store.apps(this);
+                    for (String e : picked) if (!now.contains(e)) now.add(e);
+                    Store.saveApps(this, now);
+                    Menus.toast(this, "Added to the home screen");
+                    stopSelecting();
+                },
+                "Folder", () -> Menus.addToFolder(this, picked, false, this::stopSelecting),
+                "Hide", () -> {
+                    for (String e : picked) if (!Shortcuts.is(e)) Store.setHidden(this, Entries.pkg(e), true);
+                    Menus.toast(this, "Hidden. Bring them back in Home screen settings, Hide apps");
+                    stopSelecting();
+                }));
+    }
+
+    private void showFolders() {
+        if (query.isEmpty()) {
+            Row add = new Row("New folder", "Give it a name, then choose what goes in it");
+            add.tap = () -> Menus.askName(this, "Name of the folder", "", name ->
+                    openFolder(this, Folders.create(this, name, new ArrayList<>(), false).id));
+            rows.add(add);
+        }
+        for (Folders.Folder f : Folders.all(this)) {
+            if (!matches(f.name)) continue;
+            boolean home = Folders.onHome(this, f);
+            Row r = folderRow(f, count(f) + (home && f.inAll ? ", on the home screen and in All apps"
+                    : home ? ", on the home screen" : f.inAll ? ", in All apps" : ", not showing anywhere"));
+            r.tap = () -> Menus.folder(this, f, this::show).show();
+            rows.add(r);
+        }
     }
 
     private void showHidden() {
@@ -334,17 +431,25 @@ public class PickActivity extends Activity {
         }
     }
 
+    /** Choosing what is on the home screen, or what is in one folder. */
     private void showApps() {
-        List<String> chosen = Store.apps(this);
+        boolean home = what.equals(APPS);
+        List<String> chosen = chosen();
         if (query.isEmpty() && !chosen.isEmpty()) {
-            header("On your home screen");
+            header(home ? "On your home screen" : "In this folder");
             for (int i = 0; i < chosen.size(); i++) {
                 String entry = chosen.get(i);
-                Row r = new Row(entryName(entry), Shortcuts.is(entry) ? appName(Shortcuts.pkg(entry)) + " shortcut" : null);
-                r.key = entry;
+                Row r = new Row(Entries.name(this, entry), Folders.is(entry) ? "Folder"
+                        : Shortcuts.is(entry) ? appName(Shortcuts.pkg(entry)) + " shortcut" : null);
+                r.key = Folders.is(entry) ? entry + System.nanoTime() : entry;
                 r.picture = () -> entryIcon(entry);
-                arrange(r, chosen, i, () -> Store.saveApps(this, chosen), null);
+                arrange(r, chosen, i, () -> saveChosen(chosen), null);
             }
+        }
+        if (home && !Folders.all(this).isEmpty()) {
+            header("Folders");
+            for (Folders.Folder f : Folders.all(this))
+                if (matches(f.name)) choice(f.name, count(f), Folders.entry(f), chosen);
         }
         header("All apps");
         for (LauncherActivityInfo a : apps) {
@@ -359,40 +464,40 @@ public class PickActivity extends Activity {
             choice(Shortcuts.label(s), appName(s.getPackage()), Shortcuts.entry(s), chosen);
     }
 
+    private List<String> chosen() {
+        if (what.equals(APPS)) return Store.apps(this);
+        Folders.Folder f = folder();
+        return f == null ? new ArrayList<>() : f.apps;
+    }
+
+    private void saveChosen(List<String> now) {
+        if (what.equals(APPS)) { Store.saveApps(this, now); return; }
+        Folders.Folder f = folder();
+        if (f == null) return;
+        f.apps = new ArrayList<>(now);
+        Folders.add(this, f, new ArrayList<>());
+    }
+
     private void choice(String name, String detail, String entry, List<String> chosen) {
         Row r = new Row(name, detail);
         r.key = entry;
         r.picture = () -> entryIcon(entry);
         r.checked = chosen.contains(entry);
         r.tap = () -> {
-            List<String> now = Store.apps(this);
-            if (!now.remove(entry)) now.add(entry);
-            Store.saveApps(this, now);
+            if (Folders.is(entry)) {
+                Folders.Folder f = Folders.get(this, Folders.id(entry));
+                if (f != null) Folders.setOnHome(this, f, !Folders.onHome(this, f));
+            } else {
+                List<String> now = chosen();
+                if (!now.remove(entry)) now.add(entry);
+                saveChosen(now);
+            }
             keepPlace(0);
         };
         rows.add(r);
     }
 
-    private String entryName(String entry) {
-        if (Shortcuts.is(entry)) {
-            ShortcutInfo s = Shortcuts.find(this, entry);
-            return s == null ? "(removed shortcut)" : Shortcuts.label(s);
-        }
-        try {
-            PackageManager pm = getPackageManager();
-            return pm.getActivityInfo(Store.component(entry), 0).loadLabel(pm).toString();
-        } catch (PackageManager.NameNotFoundException e) { return "(removed app)"; }
-    }
-
-    private Drawable entryIcon(String entry) {
-        if (Shortcuts.is(entry)) {
-            ShortcutInfo s = Shortcuts.find(this, entry);
-            return s == null ? null : Shortcuts.icon(this, s);
-        }
-        try {
-            return getPackageManager().getActivityIcon(Store.component(entry));
-        } catch (PackageManager.NameNotFoundException e) { return null; }
-    }
+    private Drawable entryIcon(String entry) { return Entries.icon(this, entry); }
 
     private void showPeople() {
         List<JSONObject> people = Store.list(this, "people");
@@ -532,6 +637,7 @@ public class PickActivity extends Activity {
         LinearLayout all = new LinearLayout(this);
         all.setOrientation(LinearLayout.VERTICAL);
         all.setPadding(dp(20), dp(10), dp(20), dp(10));
+        if (r.inner) all.setPadding(dp(52), dp(8), dp(20), dp(8));
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
         all.addView(line);
@@ -553,7 +659,7 @@ public class PickActivity extends Activity {
         line.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
 
         if (r.checked != null) {
-            TextView mark = text(r.checked ? "\u2713" : what.equals(HIDDEN) ? "" : "+", 22, r.checked ? 0xFFFFFFFF : accent);
+            TextView mark = text(r.checked ? "\u2713" : what.equals(HIDDEN) || what.equals(ALL) ? "" : "+", 22, r.checked ? 0xFFFFFFFF : accent);
             mark.setGravity(Gravity.CENTER);
             mark.setIncludeFontPadding(false);
             GradientDrawable circle = new GradientDrawable();
@@ -563,7 +669,8 @@ public class PickActivity extends Activity {
             mark.setBackground(circle);
             line.addView(mark, new LinearLayout.LayoutParams(dp(40), dp(40)));
             all.setContentDescription(r.title + (r.detail == null ? "" : ", " + r.detail)
-                    + (r.checked ? ", " : ", not ") + (what.equals(HIDDEN) ? "hidden" : "on your home screen"));
+                    + (r.checked ? ", " : ", not ") + (what.equals(HIDDEN) ? "hidden"
+                    : what.equals(ALL) ? "selected" : what.equals(FOLDER) ? "in this folder" : "on your home screen"));
         }
         if (!r.buttons.isEmpty()) {
             LinearLayout bar = new LinearLayout(this);

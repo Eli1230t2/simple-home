@@ -3,11 +3,11 @@ package io.github.eli1230t2.simplehome;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.appwidget.AppWidgetHost;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProviderInfo;
-import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.LauncherApps;
@@ -15,11 +15,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Process;
 import android.os.UserHandle;
 import android.text.TextUtils;
 import android.util.SizeF;
@@ -40,7 +38,10 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /** The home screen: one page that scrolls up and down. */
 public class HomeActivity extends Activity {
@@ -53,6 +54,11 @@ public class HomeActivity extends Activity {
     private LinearLayout page;
     private TextView weather;
     private String pendingCall;
+    private FrameLayout root;
+    private View bar;
+    private Dialog folder;
+    private boolean overFolder;
+    private Set<String> selected; // null unless several apps are being chosen
 
     private final LauncherApps.Callback appChanges = new LauncherApps.Callback() {
         @Override public void onShortcutsChanged(String p, List<ShortcutInfo> s, UserHandle u) { build(); }
@@ -84,7 +90,9 @@ public class HomeActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         getWindow().setDecorFitsSystemWindows(false);
-        setContentView(scroll);
+        root = new FrameLayout(this);
+        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
         UpdateJob.schedule(this);
     }
 
@@ -98,6 +106,8 @@ public class HomeActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
+        closeFolder();
+        selected = null;
         Badges.onChange = null;
         host.stopListening();
     }
@@ -110,16 +120,19 @@ public class HomeActivity extends Activity {
     /** The Home button brings the page back to the top. */
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        closeFolder();
+        stopSelecting();
         if (on("homeTop", true)) scroll.smoothScrollTo(0, 0);
     }
 
     /** Back does nothing here: there is nowhere to go back to. */
-    @Override public void onBackPressed() { }
+    @Override public void onBackPressed() { stopSelecting(); }
 
     // ---- page ----
 
     private void build() {
         page.removeAllViews();
+        showBar();
         weather = null;
         scroll.setBackgroundColor(Color.argb(size("dim", 0) * 255 / 100, 0, 0, 0));
         setRequestedOrientation(on("rotate", false) ? ActivityInfo.SCREEN_ORIENTATION_USER
@@ -261,7 +274,7 @@ public class HomeActivity extends Activity {
         LinearLayout row = null;
         int n = 0;
         for (String entry : Store.apps(this)) {
-            View tile = Shortcuts.is(entry) ? shortcutTile(entry, cols) : appTile(entry, cols);
+            View tile = tile(entry, cols, null);
             if (tile == null) continue;
             if (n++ % cols == 0) {
                 row = new LinearLayout(this);
@@ -272,24 +285,13 @@ public class HomeActivity extends Activity {
         }
     }
 
-    private View appTile(String entry, int cols) {
-        PackageManager pm = getPackageManager();
-        ComponentName c = Store.component(entry);
-        if (c == null || !launcherApps.isActivityEnabled(c, Process.myUserHandle())) return null;
-        try {
-            return tile(pm.getActivityIcon(c), pm.getActivityInfo(c, 0).loadLabel(pm),
-                    on("badges", true) ? Badges.count(c.getPackageName()) : 0, cols,
-                    () -> launcherApps.startMainActivity(c, Process.myUserHandle(), null, null));
-        } catch (PackageManager.NameNotFoundException e) { return null; }
-    }
+    /** One app, shortcut or folder. "inside" is the open folder it is shown in, or null on the page. */
+    private View tile(String entry, int cols, Folders.Folder inside) {
+        if (!Entries.exists(this, entry)) return null;
+        String name = Entries.name(this, entry);
+        int count = on("badges", true) ? Entries.badges(this, entry) : 0;
+        boolean selecting = selected != null && inside == null;
 
-    private View shortcutTile(String entry, int cols) {
-        ShortcutInfo s = Shortcuts.find(this, entry);
-        if (s == null) return null;
-        return tile(Shortcuts.icon(this, s), Shortcuts.label(s), 0, cols, () -> Shortcuts.start(this, entry));
-    }
-
-    private View tile(Drawable picture, CharSequence name, int count, int cols, Runnable open) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -299,22 +301,13 @@ public class HomeActivity extends Activity {
         int size = Math.min(dp(size("icon", cols == 3 ? 74 : 60)), (int) cell);
         FrameLayout frame = new FrameLayout(this);
         ImageView icon = new ImageView(this);
-        icon.setImageDrawable(picture);
+        icon.setImageDrawable(Entries.icon(this, entry));
         frame.addView(icon, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
-        if (count > 0) {
-            TextView badge = new TextView(this);
-            badge.setText(count > 99 ? "99+" : String.valueOf(count));
-            badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-            badge.setTextColor(Color.WHITE);
-            badge.setGravity(Gravity.CENTER);
-            badge.setMinWidth(dp(24));
-            badge.setPadding(dp(6), 0, dp(6), 0);
-            GradientDrawable dot = new GradientDrawable();
-            dot.setColor(0xFFE5452F);
-            dot.setCornerRadius(dp(12));
-            badge.setBackground(dot);
-            frame.addView(badge, new FrameLayout.LayoutParams(-2, dp(24), Gravity.TOP | Gravity.END));
-        }
+        if (selecting) frame.addView(mark(selected.contains(entry) ? "\u2713" : "",
+                selected.contains(entry) ? 0xFF3E6FE0 : 0x99000000, dp(28)),
+                new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP | Gravity.START));
+        else if (count > 0) frame.addView(mark(count > 99 ? "99+" : String.valueOf(count), 0xFFE5452F, dp(24)),
+                new FrameLayout.LayoutParams(-2, dp(24), Gravity.TOP | Gravity.END));
         tile.addView(frame, new LinearLayout.LayoutParams(size + dp(12), size + dp(6)));
 
         int sp = size("labelSize", cols == 3 ? 16 : 13);
@@ -322,7 +315,7 @@ public class HomeActivity extends Activity {
         // Names use up to two lines, and shrink before they are cut off.
         label.setGravity(Gravity.CENTER_HORIZONTAL);
         label.setIncludeFontPadding(false);
-        label.setMaxLines(name.toString().trim().contains(" ") ? 2 : 1);
+        label.setMaxLines(name.trim().contains(" ") ? 2 : 1);
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setAutoSizeTextTypeUniformWithConfiguration(9, sp, 1, TypedValue.COMPLEX_UNIT_SP);
         float line = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp * 2.5f,
@@ -330,16 +323,160 @@ public class HomeActivity extends Activity {
         LinearLayout.LayoutParams labelSize = new LinearLayout.LayoutParams(-1, Math.round(line));
         labelSize.topMargin = dp(4);
         if (on("labels", true)) tile.addView(label, labelSize);
-        tile.setContentDescription(count > 0 ? name + ", " + count + " new" : name);
+
+        tile.setContentDescription(name + (Folders.is(entry) ? " folder" : "")
+                + (selecting ? (selected.contains(entry) ? ", selected" : ", not selected")
+                : count > 0 ? ", " + count + " new" : ""));
         tile.setOnClickListener(v -> {
             buzz(v);
+            if (selecting) {
+                if (!selected.remove(entry)) selected.add(entry);
+                build();
+                return;
+            }
+            if (Folders.is(entry)) { openFolder(Folders.id(entry)); return; }
             try {
-                open.run();
+                Entries.open(this, entry);
+                closeFolder();
             } catch (RuntimeException e) {
                 Toast.makeText(this, "That could not be opened", Toast.LENGTH_LONG).show();
             }
         });
+        // While locked there is nothing to hold for, so a slow press still opens the app.
+        if (!on("lock", false) && !selecting)
+            tile.setOnLongClickListener(v -> { options(entry, inside); return true; });
         return tile;
+    }
+
+    private TextView mark(String s, int color, int height) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        t.setTextColor(Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setMinWidth(height);
+        t.setPadding(dp(6), 0, dp(6), 0);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setColor(color);
+        dot.setCornerRadius(height / 2f);
+        if (selected != null) dot.setStroke(dp(2), Color.WHITE);
+        t.setBackground(dot);
+        return t;
+    }
+
+    // ---- folders, and holding an app ----
+
+    private void openFolder(String id) {
+        closeFolder();
+        Folders.Folder f = Folders.get(this, id);
+        if (f == null) return;
+        overFolder = true; // White text, whatever the page uses: the folder's background is dark.
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER);
+        column.setPadding(dp(14), dp(56), dp(14), dp(56));
+        column.setOnClickListener(v -> closeFolder());
+        TextView title = text(f.name, 32, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, 0, 0, dp(18));
+        column.addView(title);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(6), dp(12), dp(6), dp(12));
+        panel.setClickable(true);
+        GradientDrawable back = new GradientDrawable();
+        back.setColor(0xFF303136);
+        back.setCornerRadius(dp(30));
+        panel.setBackground(back);
+        LinearLayout row = null;
+        int n = 0;
+        for (String entry : f.apps) {
+            View tile = tile(entry, 3, f);
+            if (tile == null) continue;
+            if (n++ % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setWeightSum(3);
+                panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            row.addView(tile, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        if (n == 0) {
+            TextView empty = text("Nothing in here yet", 20, false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(30), 0, dp(30));
+            panel.addView(empty);
+        }
+        column.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+        TextView close = text("Close", 20, true);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(40), dp(18), dp(40), dp(18));
+        close.setOnClickListener(v -> closeFolder());
+        column.addView(close);
+        overFolder = false;
+
+        ScrollView all = new ScrollView(this);
+        all.setFillViewport(true);
+        all.addView(column);
+        folder = new Dialog(this, R.style.Folder);
+        folder.setContentView(all);
+        folder.show();
+    }
+
+    private void closeFolder() {
+        if (folder != null) folder.dismiss();
+        folder = null;
+    }
+
+    private void options(String entry, Folders.Folder inside) {
+        Runnable refresh = () -> { closeFolder(); build(); };
+        if (Folders.is(entry)) {
+            Folders.Folder f = Folders.get(this, Folders.id(entry));
+            if (f != null) Menus.folder(this, f, refresh).add("Select apps", () -> select(entry)).show();
+            return;
+        }
+        Menus.Menu m = new Menus.Menu(this, Entries.name(this, entry));
+        if (inside != null) {
+            m.add("Move out of " + inside.name, () -> { Folders.takeOut(this, inside, entry, true); refresh.run(); });
+            m.add("Remove from " + inside.name, () -> { Folders.takeOut(this, inside, entry, false); refresh.run(); });
+        } else {
+            m.add("Add to folder", () -> Menus.addToFolder(this, List.of(entry), true, refresh));
+            m.add("Select apps", () -> select(entry));
+            m.add("Remove from home screen", () -> removeFromHome(List.of(entry)));
+        }
+        m.add("App info", () -> Menus.appInfo(this, Entries.pkg(entry)));
+        m.show();
+    }
+
+    private void removeFromHome(Collection<String> entries) {
+        List<String> now = Store.apps(this);
+        now.removeAll(entries);
+        Store.saveApps(this, now);
+        build();
+    }
+
+    private void select(String first) {
+        selected = new LinkedHashSet<>();
+        selected.add(first);
+        build();
+    }
+
+    private void stopSelecting() {
+        if (selected == null) return;
+        selected = null;
+        build();
+    }
+
+    private void showBar() {
+        if (bar != null) root.removeView(bar);
+        bar = null;
+        if (selected == null) return;
+        List<String> picked = new ArrayList<>(selected);
+        bar = Menus.bar(this, picked.size(), this::stopSelecting,
+                "Add to folder", () -> Menus.addToFolder(this, picked, true, this::stopSelecting),
+                "Remove", () -> { selected = null; removeFromHome(picked); }, null, null);
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        p.setMargins(dp(10), 0, dp(10), scroll.getPaddingBottom() + dp(10));
+        root.addView(bar, p);
     }
 
     // ---- calling ----
@@ -398,7 +535,7 @@ public class HomeActivity extends Activity {
     }
 
     private void style(TextView t, boolean medium) {
-        boolean dark = on("darkText", false);
+        boolean dark = on("darkText", false) && !overFolder;
         t.setTextColor(dark ? 0xFF111111 : Color.WHITE);
         if (on("shadow", true)) t.setShadowLayer(dp(3), 0, dp(1), dark ? 0x99FFFFFF : 0x99000000);
         t.setTypeface(Typeface.create(medium ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
