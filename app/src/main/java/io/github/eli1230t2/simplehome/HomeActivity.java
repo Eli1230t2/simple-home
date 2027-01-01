@@ -159,6 +159,7 @@ public class HomeActivity extends Activity {
         time.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size("clockSize", 84));
         style(time, false);
         time.setIncludeFontPadding(false);
+        time.setGravity(Gravity.CENTER);
         if (showTime) box.addView(time);
 
         TextClock date = new TextClock(this);
@@ -166,6 +167,7 @@ public class HomeActivity extends Activity {
         date.setFormat24Hour("EEEE, MMMM d");
         date.setTextSize(TypedValue.COMPLEX_UNIT_SP, size("dateSize", 19));
         style(date, true);
+        date.setGravity(Gravity.CENTER);
         if (showDate) box.addView(date);
 
         if (showWeather) {
