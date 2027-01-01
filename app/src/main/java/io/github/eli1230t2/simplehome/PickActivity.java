@@ -54,7 +54,7 @@ import java.util.function.Supplier;
 
 /** Full pages, with pictures, for choosing apps, people and widgets. Changes save right away. */
 public class PickActivity extends Activity {
-    static final String APPS = "apps", ALL = "all", PEOPLE = "people", WIDGETS = "widgets";
+    static final String APPS = "apps", ALL = "all", HIDDEN = "hidden", PEOPLE = "people", WIDGETS = "widgets";
     private static final int BIND_WIDGET = 2, SET_UP_WIDGET = 3;
 
     private static final class Row {
@@ -63,7 +63,7 @@ public class PickActivity extends Activity {
         Boolean checked;
         Supplier<Drawable> picture;
         AppWidgetProviderInfo preview;
-        Runnable tap;
+        Runnable tap, hold;
         final List<Object[]> buttons = new ArrayList<>(); // text, description, enabled, action
 
         Row(String title, String detail) { this.title = title; this.detail = detail; }
@@ -109,7 +109,7 @@ public class PickActivity extends Activity {
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text(what.equals(APPS) ? "Apps" : what.equals(ALL) ? "All apps" : what.equals(PEOPLE) ? "People to call" : "Widgets",
+        TextView title = text(what.equals(APPS) ? "Apps" : what.equals(ALL) ? "All apps" : what.equals(HIDDEN) ? "Hide apps" : what.equals(PEOPLE) ? "People to call" : "Widgets",
                 28, textColor);
         title.setPadding(dp(20), dp(20), dp(20), dp(10));
         page.addView(title);
@@ -177,7 +177,7 @@ public class PickActivity extends Activity {
                 offered.addAll(Shortcuts.all(this));
                 offered.sort((x, y) -> Shortcuts.label(x).compareToIgnoreCase(Shortcuts.label(y)));
             }
-            if (what.equals(APPS) || what.equals(ALL)) {
+            if (what.equals(APPS) || what.equals(ALL) || what.equals(HIDDEN)) {
                 a.addAll(getSystemService(LauncherApps.class).getActivityList(null, Process.myUserHandle()));
                 a.sort((x, y) -> x.getLabel().toString().compareToIgnoreCase(y.getLabel().toString()));
             } else if (what.equals(PEOPLE)) {
@@ -252,6 +252,7 @@ public class PickActivity extends Activity {
         rows.clear();
         if (what.equals(APPS)) showApps();
         else if (what.equals(ALL)) showAll();
+        else if (what.equals(HIDDEN)) showHidden();
         else if (what.equals(PEOPLE)) showPeople();
         else showWidgets();
         if (!loaded) rows.add(new Row("Loading...", null));
@@ -262,9 +263,12 @@ public class PickActivity extends Activity {
 
     /** Every app on the phone, top to bottom. Tapping one opens it. */
     private void showAll() {
+        Set<String> hidden = Store.hidden(this);
+        boolean findHidden = !query.isEmpty() && Store.prefs(this).getBoolean("findHidden", false);
         for (LauncherActivityInfo a : apps) {
             String name = a.getLabel().toString(), flat = a.getComponentName().flattenToString();
             if (!matches(name)) continue;
+            if (!findHidden && hidden.contains(a.getComponentName().getPackageName())) continue;
             Row r = new Row(name, null);
             r.key = flat;
             r.picture = () -> entryIcon(flat);
@@ -275,6 +279,56 @@ public class PickActivity extends Activity {
                 } catch (RuntimeException e) {
                     Toast.makeText(this, "That app could not be opened", Toast.LENGTH_LONG).show();
                 }
+            };
+            r.hold = () -> appOptions(name, flat);
+            rows.add(r);
+        }
+    }
+
+    /** What holding an app in the All apps list offers. */
+    private void appOptions(String name, String flat) {
+        String pkg = Store.component(flat).getPackageName();
+        boolean onHome = Store.apps(this).contains(flat), isHidden = Store.hidden(this).contains(pkg);
+        String[] options = {onHome ? "Remove from home screen" : "Add to home screen",
+                isHidden ? "Show in All apps" : "Hide from All apps", "App info"};
+        new AlertDialog.Builder(this).setTitle(name).setItems(options, (d, i) -> {
+            if (i == 0) {
+                List<String> now = Store.apps(this);
+                if (!now.remove(flat)) now.add(flat);
+                Store.saveApps(this, now);
+                Toast.makeText(this, name + (onHome ? " is off" : " is on") + " the home screen",
+                        Toast.LENGTH_SHORT).show();
+            } else if (i == 1) {
+                Store.setHidden(this, pkg, !isHidden);
+                if (!isHidden) Toast.makeText(this,
+                        name + " is hidden. Bring it back in Home screen settings, Hide apps",
+                        Toast.LENGTH_LONG).show();
+                show();
+            } else {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.fromParts("package", pkg, null)));
+                } catch (ActivityNotFoundException e) {
+                    Toast.makeText(this, "This phone does not have that screen", Toast.LENGTH_LONG).show();
+                }
+            }
+        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void showHidden() {
+        Set<String> hidden = Store.hidden(this);
+        if (query.isEmpty()) header("Apps with a check mark stay out of the All apps list");
+        for (LauncherActivityInfo a : apps) {
+            String name = a.getLabel().toString(), flat = a.getComponentName().flattenToString();
+            String pkg = a.getComponentName().getPackageName();
+            if (!matches(name)) continue;
+            Row r = new Row(name, hidden.contains(pkg) ? "Hidden" : null);
+            r.key = flat;
+            r.picture = () -> entryIcon(flat);
+            r.checked = hidden.contains(pkg);
+            r.tap = () -> {
+                Store.setHidden(this, pkg, !hidden.contains(pkg));
+                keepPlace(0);
             };
             rows.add(r);
         }
@@ -499,7 +553,7 @@ public class PickActivity extends Activity {
         line.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
 
         if (r.checked != null) {
-            TextView mark = text(r.checked ? "\u2713" : "+", 22, r.checked ? 0xFFFFFFFF : accent);
+            TextView mark = text(r.checked ? "\u2713" : what.equals(HIDDEN) ? "" : "+", 22, r.checked ? 0xFFFFFFFF : accent);
             mark.setGravity(Gravity.CENTER);
             mark.setIncludeFontPadding(false);
             GradientDrawable circle = new GradientDrawable();
@@ -509,7 +563,7 @@ public class PickActivity extends Activity {
             mark.setBackground(circle);
             line.addView(mark, new LinearLayout.LayoutParams(dp(40), dp(40)));
             all.setContentDescription(r.title + (r.detail == null ? "" : ", " + r.detail)
-                    + (r.checked ? ", on your home screen" : ", not on your home screen"));
+                    + (r.checked ? ", " : ", not ") + (what.equals(HIDDEN) ? "hidden" : "on your home screen"));
         }
         if (!r.buttons.isEmpty()) {
             LinearLayout bar = new LinearLayout(this);
@@ -537,6 +591,7 @@ public class PickActivity extends Activity {
             all.setBackgroundResource(ripple.resourceId);
             all.setOnClickListener(v -> r.tap.run());
         }
+        if (r.hold != null) all.setOnLongClickListener(v -> { r.hold.run(); return true; });
         return all;
     }
 

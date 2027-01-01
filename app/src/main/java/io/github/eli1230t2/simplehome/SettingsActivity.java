@@ -73,6 +73,10 @@ public class SettingsActivity extends Activity {
         header("Apps");
         row("Choose apps", "Add, remove or move them", () -> PickActivity.open(this, PickActivity.APPS));
         toggle("Show the All apps link", "allApps", true, null);
+        int hidden = Store.hidden(this).size();
+        row("Hide apps", hidden == 0 ? "Keep apps out of the All apps list" : hidden + " hidden from All apps",
+                () -> PickActivity.open(this, PickActivity.HIDDEN));
+        toggle("Find hidden apps when searching All apps", "findHidden", false, null);
         int cols = p.getInt("cols", 4);
         choice("Apps in each row", "cols", 4, new int[]{3, 4, 5}, "3", "4", "5");
         choice("Icon size", "icon", cols == 3 ? 74 : 60, new int[]{48, 60, 74, 90},
@@ -152,7 +156,7 @@ public class SettingsActivity extends Activity {
                 "Go back to the usual apps?", "Replace", () -> p.edit().remove("apps").apply()));
     }
 
-    private static final List<String> KEEP = List.of("apps", "people", "widgets", "town", "lat", "lon",
+    private static final List<String> KEEP = List.of("apps", "hidden", "findHidden", "people", "widgets", "town", "lat", "lon",
             "weather", "weatherAt", "autoUpdate", "updateQuiet", "updateHours", "updateNote", "askCall");
 
     private void confirm(String question, String yes, Runnable action) {

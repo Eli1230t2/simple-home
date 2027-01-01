@@ -18,6 +18,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -52,9 +53,38 @@ final class Store {
         List<String> out = new ArrayList<>();
         try {
             JSONArray a = new JSONArray(saved);
-            for (int i = 0; i < a.length(); i++) out.add(a.getString(i));
+            for (int i = 0; i < a.length(); i++) {
+                String entry = current(c, a.getString(i));
+                if (!out.contains(entry)) out.add(entry);
+            }
         } catch (JSONException ignored) { }
         return out;
+    }
+
+    /** Some apps swap their icon by switching to another launcher entry. Follow them. */
+    private static String current(Context c, String entry) {
+        ComponentName was = Shortcuts.is(entry) ? null : component(entry);
+        if (was == null) return entry;
+        PackageManager pm = c.getPackageManager();
+        try {
+            pm.getActivityInfo(was, 0);
+            return entry;
+        } catch (PackageManager.NameNotFoundException e) {
+            Intent launch = pm.getLaunchIntentForPackage(was.getPackageName());
+            return launch == null || launch.getComponent() == null ? entry : launch.getComponent().flattenToString();
+        }
+    }
+
+    // ---- packages left out of the All apps list ----
+
+    static Set<String> hidden(Context c) {
+        return new HashSet<>(prefs(c).getStringSet("hidden", new HashSet<>()));
+    }
+
+    static void setHidden(Context c, String pkg, boolean hide) {
+        Set<String> now = hidden(c);
+        if (hide) now.add(pkg); else now.remove(pkg);
+        prefs(c).edit().putStringSet("hidden", now).apply();
     }
 
     static void saveApps(Context c, List<String> apps) {
