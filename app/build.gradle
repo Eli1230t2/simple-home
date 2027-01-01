@@ -1,0 +1,40 @@
+plugins { id "com.android.application" version "9.5.3" }
+
+// The signing key lives outside this repository. Without it, release builds are unsigned.
+def keyFile = new File(System.getProperty("user.home"), "simple-home-signing/keystore.properties")
+def keyProps = new Properties()
+if (keyFile.exists()) keyFile.withInputStream { keyProps.load(it) }
+
+android {
+    namespace = "io.github.eli1230t2.simplehome"
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
+
+    defaultConfig {
+        applicationId = "io.github.eli1230t2.simplehome"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 2
+        versionName = "1.0.1"
+    }
+    signingConfigs {
+        release {
+            if (keyFile.exists()) {
+                storeFile = new File(keyFile.parentFile, keyProps["storeFile"] as String)
+                storePassword = keyProps["storePassword"]
+                keyAlias = keyProps["keyAlias"]
+                keyPassword = keyProps["storePassword"]
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled = false
+            if (keyFile.exists()) signingConfig = signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
