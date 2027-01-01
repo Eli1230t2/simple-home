@@ -454,14 +454,21 @@ public class PickActivity extends Activity {
         header("All apps");
         for (LauncherActivityInfo a : apps) {
             String name = a.getLabel().toString();
-            if (matches(name)) choice(name, null, a.getComponentName().flattenToString(), chosen);
+            String flat = a.getComponentName().flattenToString();
+            if (matches(name) && offered(flat, chosen)) choice(name, null, flat, chosen);
         }
         List<ShortcutInfo> found = new ArrayList<>();
         for (ShortcutInfo s : shortcuts)
-            if (matches(Shortcuts.label(s), appName(s.getPackage()))) found.add(s);
+            if (matches(Shortcuts.label(s), appName(s.getPackage())) && offered(Shortcuts.entry(s), chosen)) found.add(s);
         if (!found.isEmpty()) header("Shortcuts inside apps");
         for (ShortcutInfo s : found)
             choice(Shortcuts.label(s), appName(s.getPackage()), Shortcuts.entry(s), chosen);
+    }
+
+    /** Hidden apps stay out of the list, unless they are already chosen or a search may find them. */
+    private boolean offered(String entry, List<String> chosen) {
+        return chosen.contains(entry) || !Store.hidden(this).contains(Entries.pkg(entry))
+                || !query.isEmpty() && Store.prefs(this).getBoolean("findHidden", false);
     }
 
     private List<String> chosen() {

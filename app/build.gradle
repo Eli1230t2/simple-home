@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.eli1230t2.simplehome"
         minSdk = 31
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.2.0"
+        versionCode = 9
+        versionName = "1.2.1"
     }
     signingConfigs {
         release {

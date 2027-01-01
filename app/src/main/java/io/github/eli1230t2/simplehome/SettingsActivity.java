@@ -84,7 +84,7 @@ public class SettingsActivity extends Activity {
         int hidden = Store.hidden(this).size();
         row("Hide apps", hidden == 0 ? "Keep apps out of the All apps list" : hidden + " hidden from All apps",
                 () -> PickActivity.open(this, PickActivity.HIDDEN));
-        toggle("Find hidden apps when searching All apps", "findHidden", false, null);
+        toggle("Find hidden apps when searching", "findHidden", false, null);
         int cols = p.getInt("cols", 4);
         choice("Apps in each row", "cols", 4, new int[]{3, 4, 5}, "3", "4", "5");
         choice("Icon size", "icon", cols == 3 ? 74 : 60, new int[]{48, 60, 74, 90},
